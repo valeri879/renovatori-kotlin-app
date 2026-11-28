@@ -130,6 +130,18 @@ private fun NavHostController.selectTab(tab: AppTab, current: AppTab): Boolean {
 }
 
 /**
+ * Removes every screen that needs an account from the visible back stack, like iOS
+ * `removeAll(where: \.requiresAccount)`. Navigation can only pop, so screens above the lowest
+ * account screen go with it.
+ */
+private fun NavHostController.dropAccountScreens() {
+    while (true) {
+        val entry = currentBackStack.value.firstOrNull { requiresAccount(it.destination.route) } ?: return
+        if (!popBackStack(entry.destination.id, inclusive = true)) return
+    }
+}
+
+/**
  * App shell, like the iOS `HomeView`: four bottom tabs (home, calculator, consultation, profile),
  * each with its own back stack; every other screen is pushed onto the selected tab.
  */
@@ -138,6 +150,9 @@ private fun NavHostController.selectTab(tab: AppTab, current: AppTab): Boolean {
 fun RenovatoriApp() {
     val navController = rememberNavController()
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.Home) }
+    // Tabs (by name) whose saved stacks still hold account screens from before a sign-out; they are
+    // cleaned when next selected, since a saved stack cannot be edited while it is saved.
+    var tabsToClean by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val authState by AuthSession.state.collectAsStateWithLifecycle()
@@ -146,7 +161,12 @@ fun RenovatoriApp() {
     val navigator = remember(navController) {
         object : AppNavigator {
             fun selectTab(tab: AppTab) {
-                if (navController.selectTab(tab, selectedTab)) selectedTab = tab
+                if (!navController.selectTab(tab, selectedTab)) return
+                selectedTab = tab
+                if (tab.name in tabsToClean) {
+                    navController.dropAccountScreens()
+                    tabsToClean = tabsToClean - tab.name
+                }
             }
 
             override fun navigate(route: String, replaceCurrent: Boolean) {
@@ -196,11 +216,10 @@ fun RenovatoriApp() {
         if (oldId == null && newId != null) {
             if (selectedTab == AppTab.Profile) navController.popBackStack(Routes.PROFILE, inclusive = false)
         } else if (oldId != null && newId == null) {
-            while (requiresAccount(navController.currentBackStackEntry?.destination?.route)) {
-                if (!navController.popBackStack()) break
-            }
-            // Other tabs' saved stacks may hold account screens too; they restart from their root.
-            AppTab.entries.filter { it != selectedTab }.forEach { navController.clearBackStack(it.graphRoute) }
+            navController.dropAccountScreens()
+            // Other tabs' saved stacks may hold account screens too. `clearBackStack` is not used: on the
+            // home tab (the start graph) it empties the whole back stack and leaves a blank screen.
+            tabsToClean = AppTab.entries.filter { it != selectedTab }.map { it.name }
         }
     }
 
@@ -272,13 +291,20 @@ fun RenovatoriApp() {
                     composable(Routes.HOME) { HomeScreen() }
                 }
                 navigation(route = AppTab.Calculator.graphRoute, startDestination = Routes.CALCULATOR) {
-                    composable(Routes.CALCULATOR) { CalculatorScreen() }
+                    composable(Routes.CALCULATOR) {
+                        TabRootBackHandler(navigator)
+                        CalculatorScreen()
+                    }
                 }
                 navigation(route = AppTab.Consultation.graphRoute, startDestination = Routes.CONSULTATION) {
-                    composable(Routes.CONSULTATION) { ConsultationScreen() }
+                    composable(Routes.CONSULTATION) {
+                        TabRootBackHandler(navigator)
+                        ConsultationScreen()
+                    }
                 }
                 navigation(route = AppTab.Profile.graphRoute, startDestination = Routes.PROFILE) {
                     composable(Routes.PROFILE) {
+                        TabRootBackHandler(navigator)
                         // Profile needs a session; without one the tab shows the login form.
                         when (val auth = authState) {
                             is AuthState.Authenticated -> ProfileScreen(
@@ -316,7 +342,11 @@ fun RenovatoriApp() {
                 }
                 composable(Routes.SIGNUP) {
                     if (authState is AuthState.Authenticated) {
-                        LaunchedEffect(Unit) { navigator.navigate(Routes.PROFILE) }
+                        LaunchedEffect(Unit) {
+                            // Leave the signup screen first, or the tab it was pushed on would keep bouncing to the profile.
+                            navController.popBackStack(Routes.SIGNUP, inclusive = true)
+                            navigator.navigate(Routes.PROFILE)
+                        }
                     } else {
                         SignupScreen()
                     }
@@ -381,13 +411,18 @@ fun RenovatoriApp() {
                 }
             }
 
-            // Composed after the NavHost so it wins over the NavHost's own Back handling: Back at the
-            // root of another tab returns to the home tab; at the home root it closes the app.
-            BackHandler(enabled = tabRoot != null && tabRoot != AppTab.Home) {
-                navigator.navigate(Routes.HOME)
-            }
         }
     }
+}
+
+/**
+ * Back at the root of the calculator, consultation or profile tab returns to the home tab (at the
+ * home root, Back closes the app). Registered before the screen's content so the screen's own Back
+ * handlers (e.g. the calculator result) still win, also after the activity is recreated.
+ */
+@Composable
+private fun TabRootBackHandler(navigator: AppNavigator) {
+    BackHandler { navigator.navigate(Routes.HOME) }
 }
 
 @Composable
