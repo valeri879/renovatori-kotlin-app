@@ -63,6 +63,7 @@ import ge.renovatori.app.partner.Partner
 import ge.renovatori.app.ui.CompanyInfo
 import ge.renovatori.app.ui.formatDate
 import ge.renovatori.app.ui.ContentCard
+import ge.renovatori.app.ui.AppFooter
 import ge.renovatori.app.ui.LocalAppNavigator
 import ge.renovatori.app.ui.Routes
 import kotlinx.coroutines.launch
@@ -191,6 +192,7 @@ fun HomeScreen(
                     itemModifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
             }
+            item(key = "footer") { AppFooter(Modifier.padding(top = SECTION_SPACING)) }
         }
     }
 }
