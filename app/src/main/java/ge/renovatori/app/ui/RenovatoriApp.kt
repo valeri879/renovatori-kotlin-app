@@ -1,15 +1,27 @@
 package ge.renovatori.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -55,6 +68,7 @@ import ge.renovatori.app.auth.PasswordChangeScreen
 import ge.renovatori.app.auth.ProfileEditScreen
 import ge.renovatori.app.auth.ProfileScreen
 import ge.renovatori.app.auth.SignupScreen
+import ge.renovatori.app.auth.User
 import ge.renovatori.app.blog.BlogDetailScreen
 import ge.renovatori.app.blog.BlogListScreen
 import ge.renovatori.app.calculator.CalculatorScreen
@@ -127,6 +141,7 @@ fun RenovatoriApp() {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val authState by AuthSession.state.collectAsStateWithLifecycle()
+    val user = (authState as? AuthState.Authenticated)?.user
 
     val navigator = remember(navController) {
         object : AppNavigator {
@@ -171,6 +186,24 @@ fun RenovatoriApp() {
     val uriHandler = AppUriHandler(navigator, LocalUriHandler.current)
     val tabRoot = AppTab.entries.firstOrNull { it.startRoute == currentRoute }
 
+    // Like the iOS `auth.currentUser?.id` handler: signing in on the profile tab leaves the signup
+    // screens; signing out (or an expired session) removes the screens that need an account.
+    var previousUserId by rememberSaveable { mutableStateOf(user?.id) }
+    LaunchedEffect(user?.id) {
+        val oldId = previousUserId
+        val newId = user?.id
+        previousUserId = newId
+        if (oldId == null && newId != null) {
+            if (selectedTab == AppTab.Profile) navController.popBackStack(Routes.PROFILE, inclusive = false)
+        } else if (oldId != null && newId == null) {
+            while (requiresAccount(navController.currentBackStackEntry?.destination?.route)) {
+                if (!navController.popBackStack()) break
+            }
+            // Other tabs' saved stacks may hold account screens too; they restart from their root.
+            AppTab.entries.filter { it != selectedTab }.forEach { navController.clearBackStack(it.graphRoute) }
+        }
+    }
+
     CompositionLocalProvider(LocalAppNavigator provides navigator, LocalUriHandler provides uriHandler) {
         Scaffold(
             topBar = {
@@ -185,14 +218,36 @@ fun RenovatoriApp() {
                         )
                     },
                     navigationIcon = {
-                        // Pushed screens get a back arrow; tab roots have none, as on iOS.
-                        if (tabRoot == null && currentRoute != null) {
-                            IconButton(onClick = { navController.popBackStack() }) {
+                        when {
+                            // Home: the logo returns to the main page (iOS favicon button).
+                            tabRoot == AppTab.Home -> IconButton(onClick = { navigator.goHome() }) {
+                                Image(painterResource(R.drawable.ic_logo), contentDescription = "მთავარი", modifier = Modifier.size(32.dp))
+                            }
+                            // Pushed screens get a back arrow; other tab roots have none, as on iOS.
+                            tabRoot == null && currentRoute != null -> IconButton(onClick = { navController.popBackStack() }) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "უკან")
                             }
                         }
+                    },
+                    actions = {
+                        if (tabRoot == AppTab.Home) MainMenu(user, onOpen = { navigator.navigate(it) })
                     }
                 )
+            },
+            floatingActionButton = {
+                // The web's admin quick action (iOS floating "ხარჯები" button).
+                if (showsExpensesButton(user?.isAdmin == true, selectedTab, currentRoute)) {
+                    ExtendedFloatingActionButton(
+                        onClick = {
+                            // Back to the expenses list when it is already open further down, otherwise open it.
+                            val listIsOpen = runCatching { navController.getBackStackEntry(Routes.ADMIN_EXPENSES) }.isSuccess
+                            if (listIsOpen) navController.popBackStack(Routes.ADMIN_EXPENSES, inclusive = false)
+                            else navigator.navigate(Routes.ADMIN_EXPENSES)
+                        },
+                        icon = { Icon(painterResource(R.drawable.ic_dollar), contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        text = { Text("ხარჯები") }
+                    )
+                }
             },
             bottomBar = {
                 NavigationBar {
@@ -228,7 +283,8 @@ fun RenovatoriApp() {
                         when (val auth = authState) {
                             is AuthState.Authenticated -> ProfileScreen(
                                 auth.user,
-                                onLoggedOut = { navigator.goHome() },
+                                // Like iOS, the profile tab stays selected and shows the login form after logout.
+                                onLoggedOut = {},
                                 onEdit = { navigator.navigate(Routes.PROFILE_EDIT) },
                                 onChangePassword = { navigator.navigate(Routes.PASSWORD_CHANGE) }
                             )
@@ -342,4 +398,63 @@ private fun TabIcon(tab: AppTab) {
         AppTab.Consultation -> Icon(Icons.Default.DateRange, contentDescription = null)
         AppTab.Profile -> Icon(Icons.Default.AccountCircle, contentDescription = null)
     }
+}
+
+/** A ☰ menu entry: the site's navbar links (iOS `MainPageData.menu`, minus the tab screens). */
+private class MenuEntry(val label: String, val route: String, val icon: ImageVector? = null, val iconRes: Int? = null)
+
+private val menuEntries = listOf(
+    MenuEntry("ჩვენ შესახებ", Routes.ABOUT, Icons.Default.Info),
+    MenuEntry("ფასები", Routes.PRICES, Icons.Default.ShoppingCart),
+    MenuEntry("ბლოგი", Routes.BLOG_LIST, Icons.Default.Edit),
+    MenuEntry("პროექტები", Routes.PROJECT_LIST, Icons.Default.Build),
+    MenuEntry("ხშირად დასმული კითხვები", Routes.FAQ, Icons.Default.Info),
+    MenuEntry("კონტაქტი", Routes.CONTACT, Icons.Default.Call)
+)
+
+/**
+ * The home page's ☰ menu (iOS `MainMenu`): site pages, the admin section for staff (admins and
+ * moderators, like the web admin menu), then the account entry.
+ */
+@Composable
+private fun MainMenu(user: User?, onOpen: (String) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val open: (String) -> Unit = { route ->
+        expanded = false
+        onOpen(route)
+    }
+
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Default.Menu, contentDescription = "მენიუ")
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            menuEntries.forEach { entry -> MenuItem(entry, open) }
+            if (user != null && (user.isAdmin || user.isModerator)) {
+                HorizontalDivider()
+                Text(
+                    "ადმინისტრირება",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+                MenuItem(MenuEntry("ხარჯები", Routes.ADMIN_EXPENSES, iconRes = R.drawable.ic_dollar), open)
+            }
+            HorizontalDivider()
+            // Signed out, "შესვლა" opens the profile tab, which shows the login form (iOS does the same).
+            MenuItem(MenuEntry(if (user != null) "ჩემი პროფილი" else "შესვლა", Routes.PROFILE, Icons.Default.AccountCircle), open)
+        }
+    }
+}
+
+@Composable
+private fun MenuItem(entry: MenuEntry, onOpen: (String) -> Unit) {
+    DropdownMenuItem(
+        text = { Text(entry.label) },
+        leadingIcon = {
+            entry.icon?.let { Icon(it, contentDescription = null) }
+            entry.iconRes?.let { Icon(painterResource(it), contentDescription = null, modifier = Modifier.size(20.dp)) }
+        },
+        onClick = { onOpen(entry.route) }
+    )
 }
