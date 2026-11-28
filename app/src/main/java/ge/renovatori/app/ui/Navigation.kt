@@ -44,10 +44,25 @@ object Routes {
     fun projectHistoryEdit(id: String, historyId: String) = "project/$id/history/$historyId"
 }
 
-/** Lets any screen open another route without threading callbacks through every composable. */
+/**
+ * Lets any screen open another route without threading callbacks through every composable
+ * (iOS `AppNavigation`).
+ */
 interface AppNavigator {
-    /** Opens [route]; [replaceCurrent] drops the current screen first (e.g. a submitted form). */
+    /**
+     * Tab start routes (and LOGIN) select their tab; any other route is pushed onto the selected tab.
+     * [replaceCurrent] drops the current screen first (e.g. a submitted form).
+     */
     fun navigate(route: String, replaceCurrent: Boolean = false)
+
+    /**
+     * Opens a route from outside the app's flow (a site link, later a push notification): tab routes
+     * select their tab; others open on the home tab over its root.
+     */
+    fun show(route: String)
+
+    /** Selects the home tab and pops it to its root. */
+    fun goHome()
 
     /** Returns to the previous screen (system Back). */
     fun back()
@@ -116,6 +131,7 @@ class AppUriHandler(private val navigator: AppNavigator, private val fallback: U
     override fun openUri(uri: String) {
         val route = appRouteForUrl(uri)
         if (route != null) {
+            // Like iOS `openURL`: a link inside a page pushes onto the current tab (`show` is for links from outside).
             navigator.navigate(route)
         } else {
             // No app can handle the link (e.g. no browser on the device): ignore rather than crash.
